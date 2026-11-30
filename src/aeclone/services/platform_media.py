@@ -34,6 +34,25 @@ _IMAGE_SRC = re.compile(r"""(\ssrc\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s>]+))""", 
 _INLINE_MEDIA = re.compile(r"<\s*(?:img|picture|source|svg|video|iframe|object|embed)\b", re.I)
 
 
+def strip_inline_media(text):
+    """移除描述里的图片/视频/iframe 等内嵌媒体，只留文字结构。
+
+    Amazon 普通产品描述仅支持文字；遇到嵌入媒体不能直接拦截整单，
+    自动剥离后继续保存（图片本身仍走商品图片栏）。
+    """
+    s = str(text or "")
+    # 成对标签整体删除（含内部内容）
+    s = re.sub(r"<\s*(picture|video|iframe|object|embed|svg|figure|audio)\b[^>]*>.*?<\s*/\s*\1\s*>",
+               "", s, flags=re.I | re.S)
+    s = re.sub(r"<\s*(img|source|picture|video|iframe|object|embed|svg|figure|audio)\b[^>]*?/?>",
+               "", s, flags=re.I)
+    # 孤立闭合标签 / 空段落 / 连续换行清理
+    s = re.sub(r"<\s*/\s*(picture|video|iframe|object|embed|svg|figure|audio)\s*>", "", s, flags=re.I)
+    s = re.sub(r"(?is)<p>\s*(?:&nbsp;)?\s*</p>", "", s)
+    s = re.sub(r"\n{3,}", "\n\n", s)
+    return s.strip()
+
+
 def has_inline_media(text):
     return bool(_INLINE_MEDIA.search(str(text or "")))
 

@@ -5009,6 +5009,21 @@ class App:
             except Exception:
                 pass
 
+        def idle(msg="还没有选择店铺（去「店铺与模板」读取并选择）"):
+            """未登录/未选店铺属于正常状态：静默提示，不写 WARN 日志。"""
+            try:
+                ts = getattr(self, "ov_tiles_ts", None)
+                if ts is not None:
+                    ts.value = msg
+                    ts.color = MUTED
+                pc = getattr(self, "publish_counts_text", None)
+                if pc is not None:
+                    pc.value = msg
+                    pc.color = MUTED
+                self._safe_update()
+            except Exception:
+                pass
+
         def go():
             try:
                 # Alibaba 平台的商品在 Alibaba 接口里，SMT 商品数对它没有意义；
@@ -5018,7 +5033,7 @@ class App:
                     return
                 sid = self.cfg.store_id or None
                 if not sid:
-                    fail("还没有选择店铺（去「店铺与模板」读取并选择）")
+                    idle()
                     return
                 c = DianxiaomiClient(self._cookies(), overrides=self.cfg.endpoint_overrides or {})
                 cnt = c.counts(sid, ttl=30)
@@ -5089,8 +5104,13 @@ class App:
                 done(f"Alibaba：草稿 {cnt['draft']} · 在线 {cnt['onSelling']}"
                      f" · 更新于 {time.strftime('%H:%M:%S')}")
             except Exception as ex:  # noqa: BLE001
+                _msg = str(ex)[:120]
+                if "Cookie" in _msg or "cookie" in _msg or "还没有选择店铺" in _msg:
+                    # 未登录/未填 Cookie 是正常状态：静默提示，不刷 WARN。
+                    done("未登录/未填写 Cookie（登录后自动读取数量）")
+                    return
                 try:
-                    self._log(f"Alibaba 商品数量读取失败：{str(ex)[:90]}", "WARN")
+                    self._log(f"Alibaba 商品数量读取失败：{_msg[:90]}", "WARN")
                 except Exception:
                     pass
                 done("Alibaba 数量读取失败，点「刷新数量」重试", ok=False)

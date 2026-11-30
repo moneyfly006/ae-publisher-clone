@@ -500,9 +500,10 @@ class RealSavePathTests(EnvIsolatedCase):
         self.assertEqual(sent_attr["model_number"][0]["value"], "WY-QHCA-LTM-1")
         self.assertEqual(sent_attr["part_number"][0]["value"], "WY-QHCA-LTM-1")
         self.assertEqual(sent_attr["model_name"][0]["value"], "WY-QHCA-LTM-1")
-        self.assertNotIn("manufacturer_contact_information", sent_attr)
+        self.assertIn("manufacturer_contact_information", sent_attr)
         self.assertEqual(
-            missing_common_attributes(sent["productAttr"]), ["manufacturer_contact_information"])
+            sent_attr["manufacturer_contact_information"][0]["value"], "Generic, CN")
+        self.assertEqual(missing_common_attributes(sent["productAttr"]), [])
 
     def test_real_save_failure_message(self):
         class SaveFail(FakeClient):
@@ -854,7 +855,8 @@ class PublishVerifyTests(EnvIsolatedCase):
         self.assertEqual(attr["model_number"][0]["value"], "HW20-28")
         self.assertEqual(attr["model_number"][0]["language_tag"], "en_CA")
         self.assertEqual(attr["part_number"][0]["value"], "WY-QHCA-LTM-1")
-        self.assertNotIn("manufacturer_contact_information", attr)
+        self.assertIn("manufacturer_contact_information", attr)
+        self.assertEqual(attr["manufacturer_contact_information"][0]["value"], "Generic, CN")
 
     def test_run_op2_publish_failed_records_required_and_notes(self):
         os.environ["AURORA_SKIP_LICENSE"] = "1"

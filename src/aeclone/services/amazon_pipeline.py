@@ -34,7 +34,8 @@ from .amazon_payload import (
     split_bullets, validate_amazon_payload,
 )
 from .amazon_publish import (
-    OP_MOVE_PENDING, OP_PUBLISH, OP_SAVE, make_client,
+    OP_MOVE_PENDING, OP_PUBLISH, OP_SAVE, make_client, recover_category,
+    recover_category_by_id,
 )
 from .amazon_prompts import (
     BULLET_DEFAULT_COUNT, build_attributes_prompt, build_bullets_prompt,
@@ -724,7 +725,8 @@ def _autofill_attributes_with_notes(product: dict, cfg, marketplace_id: str = ""
                     if str(p.get("supplier_declared_dg_hz_regulation") or "").strip().lower()
                     in ("", "unknown", "none", "null")
                     else str(p.get("supplier_declared_dg_hz_regulation")).strip()),
-                "manufacturer_contact_information": contact or _g("amazon_manufacturer_contact", "Generic"),
+                "manufacturer_contact_information": (lambda _c: _c if ("," in _c) else (_c + ", CN"))(
+                    contact or _g("amazon_manufacturer_contact", "Generic, CN") or "Generic, CN"),
                 "list_price": _list_price_value(p, ov, cfg, marketplace_id, template.get(key)),
             }
             if key in _basic:
@@ -1138,6 +1140,30 @@ def prepare_save(product_id: str, cfg, overrides: dict | None = None,
     if not currency:
         currency = str(product.get("standardPriceCurrency") or "")
 
+    # 类目路径失效（平台分类结构更新/末级变化）时先按标题自动重找，避免整单被拦。
+    _cat_fix_note = ""
+    _site_for_cat = str(prompt_site_meta(mp).get("code") or "") if mp else ""
+    _cat_path_now = str(ov.get("category_path") or "").strip()
+    if _cat_path_now and _site_for_cat:
+        try:
+            _cur_node, _path_msg = _check_category_path(c, _site_for_cat, _cat_path_now)
+            if _path_msg:
+                _cid_now = str(ov.get("category_id") or product.get("categoryId") or "")
+                _rec = recover_category_by_id(
+                    c, _site_for_cat, _cid_now, _cat_path_now)
+                if not _rec and not _cid_now:
+                    _rec = recover_category(
+                        c, _site_for_cat,
+                        str(ov.get("title") or product.get("title") or product.get("itemName") or ""))
+                _np = category_node_path(_rec) if _rec else ""
+                _rcid = str((_rec or {}).get("categoryId") or (_rec or {}).get("id") or "")
+                if _np and _rcid:
+                    ov["category_path"] = _np
+                    ov["category_id"] = _rcid
+                    _cat_fix_note = f"类目已失效（{_path_msg}），已自动改用 {_np}"
+        except Exception:
+            pass
+
     # 缺失的发布必填属性自动补齐（只补缺失、不覆盖已有；默认开，可配置关）
     required_list = _required_from_overrides(ov, cfg)
     template: dict = {}
@@ -1182,6 +1208,8 @@ def prepare_save(product_id: str, cfg, overrides: dict | None = None,
         if category_issue:
             issues.append(category_issue)
     warnings = build_warnings(payload, product=product)
+    if _cat_fix_note:
+        warnings.insert(0, _cat_fix_note)
     if filled:
         warnings.insert(0, "已自动补齐发布必填属性："
                         + format_attribute_summary(filled))
@@ -1272,6 +1300,37 @@ def run_amazon_product(product_id: str, cfg, overrides: dict | None = None,
         if category_path and site_code:
             node, msg = _check_category_path(c, site_code, category_path)
             _checked_node = node if isinstance(node, dict) else {}
+            if msg:
+                # 类目结构被平台更新：按标题重新搜索末级类目，自动修复后继续。
+                _cid_now = str(ov.get("category_id") or product.get("categoryId") or "")
+                try:
+                    _rec = recover_category_by_id(c, site_code, _cid_now, category_path)
+                    if not _rec and not _cid_now:
+                        _rec = recover_category(
+                            c, site_code,
+                            str(ov.get("title") or product.get("title")
+                                or product.get("itemName") or ""))
+                except Exception:
+                    _rec = {}
+                _np = category_node_path(_rec) if _rec else ""
+                _rcid = str((_rec or {}).get("categoryId") or (_rec or {}).get("id") or "")
+                if _np and _rcid:
+                    _old_msg = msg
+                    category_path = _np
+                    ov["category_path"] = _np
+                    ov["category_id"] = _rcid
+                    node, msg = _check_category_path(c, site_code, _np)
+                    _checked_node = node if isinstance(node, dict) else {}
+                    if not msg:
+                        _step(res, "类目自动修复", True,
+                              f"原类目已失效（{_old_msg}），已自动改用 {_np}")
+                        name = str((node or {}).get("chineseName")
+                                   or (node or {}).get("categoryName") or "")
+                        _step(res, "类目校验", True,
+                              f"{_np} → {name or _rcid or '已确认'}")
+                    else:
+                        _step(res, "类目自动修复", False,
+                              f"自动修复后仍不可用：{msg}")
             if msg:
                 res.issues.append(msg)
                 _step(res, "类目校验", False, msg)

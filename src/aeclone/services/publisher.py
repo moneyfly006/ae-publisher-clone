@@ -186,7 +186,10 @@ class Publisher:
         prefix = (getattr(self.cfg, "custom_sku_prefix", "") or "").strip()
         if not getattr(self.cfg, "custom_sku_prefix_enable", True):
             prefix = ""
-        only_prefix = getattr(self.cfg, "only_sku_prefix_checkbox", False)
+        # 「只用前缀」需要真实前缀；前缀为空时自动忽略该开关，保留原 SKU 名，
+        # 避免生成 "-001" 这类脏编码（生产日志里常见「只用前缀但前缀为空」告警）。
+        only_prefix = (bool(getattr(self.cfg, "only_sku_prefix_checkbox", False))
+                       and bool(prefix))
         split_ch = getattr(self.cfg, "sku_split_char", "-") or "-"
         stock_value = getattr(self.cfg, "stock_quantity", "")
         stock = str(stock_value if stock_value is not None else "").strip()
@@ -1013,11 +1016,47 @@ class Publisher:
                               f" · 自定义属性仅参考、不复制"))
         return p
 
+    @staticmethod
+    def _attribute_names(items) -> list[str]:
+        out: list[str] = []
+        for item in items or []:
+            name = ""
+            if isinstance(item, dict):
+                name = str(item.get("name") or "").strip()
+            elif isinstance(item, str):
+                name = item.strip()
+            if name and name not in out:
+                out.append(name)
+        return out
+
+    def _variant_attr_names(self, p: dict) -> list[str]:
+        """变种属性名：优先商品属性；列表接口缺字段时从 SKU 行里兜底提取。
+
+        生产日志（2026-11）里大量「商品列表接口不含属性字段，本次未做名称映射」
+        警告：列表接口不返回 attributes 时，SKU 行本身仍可能带 attributes/prop，
+        或详情里有 aeopSKUProperty；能拿到名字就不再报错。
+        """
+        names = self._attribute_names(p.get("attributes"))
+        if names:
+            return names
+        for sku in p.get("skus") or []:
+            if not isinstance(sku, dict):
+                continue
+            for key in ("attributes", "prop"):
+                val = sku.get(key)
+                if isinstance(val, dict):
+                    for k in val:
+                        k = str(k or "").strip()
+                        if k and k not in names:
+                            names.append(k)
+        return names
+
     def _map_variants(self, p: dict) -> dict:
-        attrs = [a.get("name", "") for a in (p.get("attributes") or []) if isinstance(a, dict)]
-        target = [a.get("name", "") for a in (p.get("target_attributes") or [])]
+        attrs = self._variant_attr_names(p)
+        target = self._attribute_names(p.get("target_attributes"))
         mapping = auto_map(attrs, target) if target else {}
         p["attr_mapping"] = mapping
+        p["_variant_attrs"] = attrs
         raw_limit = getattr(self.cfg, "max_sku_count", 256)
         original_count = len(p["skus"])
         p["skus"] = limit_skus(p["skus"], int(raw_limit) if raw_limit is not None else 0)
@@ -1940,7 +1979,21 @@ class Publisher:
             _raw_url = str(image_url)
             if _raw_url.startswith(("http://", "https://")):
                 src = d / "m0.png"
-                src.write_bytes(_rq.get(_raw_url, timeout=40).content)
+                _last_exc = None
+                for _attempt in range(2):
+                    try:
+                        _resp = _rq.get(_raw_url, timeout=40)
+                        if _resp.status_code >= 400 or not _resp.content:
+                            raise ValueError(
+                                f"营销图主图下载失败 HTTP {_resp.status_code}")
+                        src.write_bytes(_resp.content)
+                        _last_exc = None
+                        break
+                    except Exception as _de:  # noqa: BLE001
+                        _last_exc = _de
+                        continue
+                if _last_exc is not None:
+                    raise _last_exc
             else:
                 # 本地裁切图/临时文件不能交给 requests；否则 Windows 会报
                 # No connection adapters were found for 'C:\...\Temp'。
@@ -3868,10 +3921,11 @@ class Publisher:
             p = self._apply_template(p, res)
             p = self._map_variants(p)
             issues = p.get("sku_issues") or []
-            _has_attrs = bool(p.get("attributes") or p.get("target_attributes"))
+            _vattrs = p.get("_variant_attrs") or []
             _detail = (f"{len(p.get('attr_mapping') or {})} 项映射"
-                       if _has_attrs else
-                       "商品列表接口不含属性字段，本次未做名称映射")
+                       if _vattrs else
+                       "商品列表接口不含属性字段，本次跳过名称映射（不影响保存）")
+            # 缺属性字段只是「没做名称映射」，不是错误：按正常步骤记录，避免误报。
             res.steps.append(Step("变种映射", not issues,
                                   _detail + (f"，{len(issues)} 个问题" if issues else "")))
             if issues:

@@ -123,28 +123,71 @@ def read_cookies(browser: str = "chrome", domain: str = "dianxiaomi.com") -> dic
     if not root or not root.exists():
         return {}
 
-    out: dict[str, str] = {}
-    for db in _cookie_dbs(root):
-        tmp = Path(tempfile.mkdtemp()) / "cookies.db"
+    def _query_db(path: Path):
+        # 只读 + immutable：Chrome 正在运行时也能读，不会触发 Windows 文件锁。
+        con = sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True, timeout=3)
         try:
-            shutil.copy2(db, tmp)
-        except Exception:
-            continue
-        try:
-            con = sqlite3.connect(str(tmp))
-            rows = con.execute(
+            return con.execute(
                 "select host_key, name, encrypted_value, value from cookies where host_key like ?",
                 (f"%{domain}%",)).fetchall()
-            con.close()
-        except Exception:
-            continue
+        finally:
+            try:
+                con.close()
+            except Exception:
+                pass
+
+    out: dict[str, str] = {}
+    last_error: Exception | None = None
+    tried = False
+    for db in _cookie_dbs(root):
+        tried = True
+        rows = None
+        try:
+            rows = _query_db(db)
+        except Exception as exc:  # noqa: BLE001
+            last_error = exc
+            # Windows 上 Chrome 运行时 Cookies 文件常被独占；复制到临时目录再读。
+            tmp = Path(tempfile.mkdtemp()) / "cookies.db"
+            for attempt in range(3):
+                try:
+                    shutil.copy2(db, tmp)
+                    rows = _query_db(tmp)
+                    break
+                except Exception as exc2:  # noqa: BLE001
+                    last_error = exc2
+                    if attempt < 2:
+                        try:
+                            import time as _t
+                            _t.sleep(0.3 * (attempt + 1))
+                        except Exception:
+                            pass
+            if rows is None:
+                continue
+        decrypted_any = False
         for host, name, enc, plain in rows:
             if plain:
                 out[name] = plain
+                decrypted_any = True
                 continue
             val = _decrypt(bytes(enc or b""), key)
             if val:
                 out[name] = val
+                decrypted_any = True
         if out:
             break
+        if rows and not decrypted_any:
+            last_error = RuntimeError(
+                "读到 Cookie 记录但无法解密（Chrome 可能启用了新版 App-Bound 加密）")
+    if not out and tried:
+        if isinstance(last_error, PermissionError):
+            raise PermissionError(
+                f"读取 {browser} Cookie 失败（文件权限不足）：{last_error}；"
+                "请关闭浏览器后重试，或在软件里手动粘贴 Cookie")
+        if last_error is not None:
+            raise RuntimeError(
+                f"读取 {browser} Cookie 失败：{last_error}；"
+                "请在软件里手动粘贴 Cookie，或先用浏览器登录店小秘后再读取")
+        raise RuntimeError(
+            f"读取 {browser} Cookie 为空（浏览器未登录或 Cookie 已清理）；"
+            "请先用浏览器登录店小秘，或在软件里手动粘贴 Cookie")
     return out

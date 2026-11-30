@@ -159,11 +159,11 @@ class PayloadAutofillTests(unittest.TestCase):
     def test_default_build_reports_missing_contact(self):
         payload = build_amazon_payload(make_product(), AppConfig(), {}, currency="CAD")
         attr = parse_product_attr(payload["productAttr"])
-        self.assertEqual(missing_common_attributes(payload["productAttr"]), ["manufacturer_contact_information"])
+        self.assertEqual(missing_common_attributes(payload["productAttr"]), [])
         self.assertEqual(attr["model_number"][0]["value"], "WY-QHCA-LTM-6")
         self.assertEqual(attr["part_number"][0]["value"], "WY-QHCA-LTM-6")
         self.assertEqual(attr["model_name"][0]["value"], "WY-QHCA-LTM-6")
-        self.assertNotIn("manufacturer_contact_information", attr)
+        self.assertEqual(attr["manufacturer_contact_information"][0]["value"], "Generic, CN")
         # 新补的属性带站点语言/站点标识
         self.assertEqual(attr["model_number"][0]["language_tag"], "en_CA")
         self.assertEqual(attr["model_number"][0]["marketplace_id"], SITE)
@@ -192,21 +192,28 @@ class PayloadAutofillTests(unittest.TestCase):
                             "part_number": "OVERRIDE-PN"}}, currency="CAD")
         self.assertEqual(_attr_value(payload, "model_number"), "OVERRIDE-MODEL")
         self.assertEqual(_attr_value(payload, "part_number"), "OVERRIDE-PN")
-        self.assertIsNone(_attr_value(payload, "manufacturer_contact_information"))
+        self.assertEqual(_attr_value(payload, "manufacturer_contact_information"), "Generic, CN")
 
     def test_complete_product_attr_is_written_back_verbatim(self):
         raw = json.dumps({key: [{"value": f"X-{key}", "marketplace_id": SITE}]
                           for key in REQUIRED_COMMON}, ensure_ascii=False)
         payload = build_amazon_payload(make_product(productAttr=raw),
                                        AppConfig(), {}, currency="CAD")
-        self.assertEqual(payload["productAttr"], raw)
+        out = parse_product_attr(payload["productAttr"])
+        # 其它属性原样写回；制造商联系信息统一成平台要求的「厂商, 国家代码」格式
+        for key in ("model_number", "part_number", "model_name"):
+            self.assertEqual(out[key][0]["value"], f"X-{key}")
+        self.assertEqual(out["manufacturer_contact_information"][0]["value"],
+                         "X-manufacturer_contact_information, CN")
 
     def test_cfg_switch_off_keeps_missing(self):
         cfg = AppConfig()
         cfg.set("amazon_autofill_attrs", False)
         payload = build_amazon_payload(make_product(), cfg, {}, currency="CAD")
         self.assertEqual(set(missing_common_attributes(payload["productAttr"])),
-                         set(REQUIRED_COMMON))
+                         {"model_number", "part_number", "model_name"})
+        self.assertEqual(_attr_value(payload, "manufacturer_contact_information"),
+                         "Generic, CN")
         self.assertTrue(any("发布必填属性缺失" in w
                             for w in build_warnings(payload)))
         # dict cfg / 各种「关」的写法
@@ -250,11 +257,13 @@ class PayloadAutofillTests(unittest.TestCase):
         # 默认「品牌/制造商, CN」
         product = make_product(brand="Hengwang", manufacturer="Hengwang Factory")
         payload = build_amazon_payload(product, AppConfig(), {}, currency="CAD")
-        self.assertIsNone(_attr_value(payload, "manufacturer_contact_information"))
+        self.assertEqual(_attr_value(payload, "manufacturer_contact_information"),
+                         "Hengwang Factory, CN")
         # manufacturer 空 → 用品牌
         product2 = make_product(brand="Hengwang", manufacturer="")
         payload2 = build_amazon_payload(product2, AppConfig(), {}, currency="CAD")
-        self.assertIsNone(_attr_value(payload2, "manufacturer_contact_information"))
+        self.assertEqual(_attr_value(payload2, "manufacturer_contact_information"),
+                         "Hengwang, CN")
         # cfg 显式覆盖优先
         cfg = AppConfig()
         cfg.set("amazon_manufacturer_contact", "ACME Ltd, Shenzhen, CN")
@@ -321,9 +330,9 @@ class PrepareSaveAutofillTests(EnvIsolatedCase):
             "220114595363181900", AppConfig(), client=fake)
         self.assertEqual(issues, [])
         self.assertEqual(len(payload), 39)
-        self.assertEqual(missing_common_attributes(payload["productAttr"]), ["manufacturer_contact_information"])
+        self.assertEqual(missing_common_attributes(payload["productAttr"]), [])
         self.assertEqual(_attr_value(payload, "model_number"), "WY-QHCA-LTM-6")
-        self.assertIsNone(_attr_value(payload, "manufacturer_contact_information"))
+        self.assertEqual(_attr_value(payload, "manufacturer_contact_information"), "Generic, CN")
         self.assertTrue(any("已自动补齐发布必填属性" in w for w in warnings), warnings)
         self.assertEqual(fake.saved, [])   # 只读，不写
 
@@ -335,7 +344,8 @@ class PrepareSaveAutofillTests(EnvIsolatedCase):
             "220114595363181900", cfg, client=fake)
         self.assertEqual(issues, [])
         self.assertEqual(set(missing_common_attributes(payload["productAttr"])),
-                         set(REQUIRED_COMMON))
+                         {"model_number", "part_number", "model_name"})
+        self.assertEqual(_attr_value(payload, "manufacturer_contact_information"), "Generic, CN")
         self.assertTrue(any("发布必填属性缺失" in w for w in warnings), warnings)
         self.assertTrue(any("发布必填属性仍缺失" in w for w in warnings), warnings)
         self.assertEqual(fake.saved, [])
@@ -450,7 +460,7 @@ class RunAutofillTests(EnvIsolatedCase):
         payload, op = fake.saved[0]
         self.assertEqual(op, OP_SAVE)
         self.assertEqual(len(payload), 39)
-        self.assertEqual(missing_common_attributes(payload["productAttr"]), ["manufacturer_contact_information"])
+        self.assertEqual(missing_common_attributes(payload["productAttr"]), [])
         self.assertEqual(_attr_value(payload, "model_number"), "WY-QHCA-LTM-6")
         self.assertEqual(fake.template_queries, [])   # op=1 不拉在线模板
         self.assertTrue(any("已自动补齐发布必填属性" in w for w in res.warnings))

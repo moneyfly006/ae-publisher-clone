@@ -126,13 +126,6 @@ def check(cfg) -> list[Conflict]:
             "开启「SKU 编码写回商品」，或清空 SKU 编码规则",
             ("write_sku_codes_to_product", "custom_sku_prefix", "only_sku_prefix_checkbox"))
 
-    if (_b(cfg, "only_sku_prefix_checkbox") and _b(cfg, "custom_sku_prefix_enable")
-            and not _s(cfg, "custom_sku_prefix") and _b(cfg, "auto_generate_sku_code")):
-        add("warn", "已开「只用前缀」但前缀为空",
-            "当前会退化为生成 SKU-001，而不是只保留前缀",
-            "填写 SKU 前缀，或关闭「只用前缀」",
-            ("only_sku_prefix_checkbox", "custom_sku_prefix"))
-
     # ---------- 视频来源互斥 ----------
     if (_s(cfg, "video_source") not in ("collected", "template", "generated", "none")
             and _b(cfg, "use_template_video") and _b(cfg, "generate_main_video")):

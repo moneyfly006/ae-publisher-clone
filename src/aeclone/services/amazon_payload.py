@@ -919,19 +919,59 @@ def build_amazon_payload(product: dict, cfg=None, overrides: dict | None = None,
             if notes is not None and synced:
                 notes.append("已同步编辑字段与平台属性：" + "、".join(sorted(synced)))
 
-    # Amazon 普通描述只接受文字：源商品描述里的内嵌图片自动移除，避免保存前校验失败。
-    _INLINE_MEDIA_TAG = re.compile(
-        r"<\s*(?:img|picture|source|svg|video|iframe|object|embed)\b[^>]*>", re.I)
+    # Amazon 普通描述只接受文字：源商品描述里的内嵌图片/视频自动移除，避免保存前校验失败。
     try:
         from .platform_media import has_inline_media as _has_inline_media
+        from .platform_media import strip_inline_media as _strip_inline_media
         if _has_inline_media(out.get("description") or ""):
-            out["description"] = _INLINE_MEDIA_TAG.sub("", out["description"])
+            out["description"] = _strip_inline_media(out["description"])
             if notes is not None:
-                notes.append("已自动移除产品描述中的内嵌图片（Amazon 描述仅支持文字）")
+                notes.append("已自动移除产品描述中的内嵌图片/视频（Amazon 描述仅支持文字）")
         if out.get("productAttr") and _has_inline_media(str(out["productAttr"])):
-            out["productAttr"] = _INLINE_MEDIA_TAG.sub("", str(out["productAttr"]))
+            out["productAttr"] = _strip_inline_media(str(out["productAttr"]))
             if notes is not None:
-                notes.append("已自动清理描述属性中的内嵌图片")
+                notes.append("已自动清理描述属性中的内嵌图片/视频")
+    except Exception:
+        pass
+
+    # 制造商联系信息是 Amazon 发布必填（实测 code:90220）；缺失时用配置/默认值补齐，
+    # 不能只依赖「智能属性」模式或用户手工填写。
+    try:
+        _attr_obj = parse_product_attr(out.get("productAttr"))
+        _cur = _attr_obj.get("manufacturer_contact_information")
+        _has_contact = (isinstance(_cur, list) and any(
+            isinstance(x, dict) and str(x.get("value") or "").strip() for x in _cur))
+        # 已有值也规范成「制造商, 国家代码」格式（平台按这个格式校验）
+        if _has_contact and isinstance(_cur, list):
+            _normalized = False
+            for _item in _cur:
+                if not isinstance(_item, dict):
+                    continue
+                _val = str(_item.get("value") or "").strip()
+                if _val and "," not in _val and _val.lower() not in ("generic", "none"):
+                    _item["value"] = _val + ", CN"
+                    _normalized = True
+            if _normalized:
+                out["productAttr"] = json.dumps(_attr_obj, ensure_ascii=False)
+        if not _has_contact:
+            _contact = str(_cfg_value(cfg, "amazon_manufacturer_contact", "") or "").strip()
+            if not _contact:
+                _who = str(out.get("manufacturer") or "").strip()
+                if not _who or _who.lower() in ("generic", "无品牌", "none", "n/a"):
+                    _who = str(out.get("brand") or "").strip()
+                _contact = (f"{_who}, CN"
+                            if _who and _who.lower() not in ("generic", "无品牌", "none", "n/a")
+                            else "Generic, CN")
+            elif "," not in _contact:
+                _contact = _contact + ", CN"
+            _attr_obj["manufacturer_contact_information"] = [{
+                "value": _contact,
+                "language_tag": language_tag_for(new_mp),
+                "marketplace_id": new_mp or "",
+            }]
+            out["productAttr"] = json.dumps(_attr_obj, ensure_ascii=False)
+            if notes is not None:
+                notes.append(f"已自动补齐制造商联系信息：{_contact}")
     except Exception:
         pass
     if notes is not None:
@@ -1075,14 +1115,23 @@ def validate_amazon_payload(payload: dict, *, product: dict | None = None,
                       f"（{len(desc.encode('utf-8'))}）")
     if _BAD_DESC_TAG_RE.search(desc):
         issues.append("产品描述含 <script>/<style>/<iframe> 等危险标签")
-    from .platform_media import has_inline_media
+    from .platform_media import has_inline_media, strip_inline_media
     if has_inline_media(desc):
-        issues.append("Amazon 普通产品描述仅支持文字内容，请将图片移到商品图片栏")
-    else:
+        # 其它调用路径可能绕过 build 的清理：校验阶段直接就地剥离，不再拦截整单。
+        p["description"] = strip_inline_media(desc)
+    try:
         entries = parse_product_attr(p.get("productAttr")).get("product_description")
-        if isinstance(entries, list) and any(isinstance(entry, dict) and has_inline_media(entry.get("value"))
-                                             for entry in entries):
-            issues.append("Amazon 产品描述属性含有嵌入媒体，请在产品描述中移除图片后保存")
+        if isinstance(entries, list):
+            _changed = False
+            for entry in entries:
+                if isinstance(entry, dict) and has_inline_media(entry.get("value")):
+                    entry["value"] = strip_inline_media(entry.get("value"))
+                    _changed = True
+            if _changed:
+                p["productAttr"] = json.dumps(parse_product_attr(p.get("productAttr")),
+                                              ensure_ascii=False)
+    except Exception:
+        pass
 
     # 5) Search Terms（schema: maxLength=500 / maxUtf8ByteLength=2000）
     terms = str(p.get("searchTerms") or "")

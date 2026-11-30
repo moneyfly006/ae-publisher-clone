@@ -208,6 +208,52 @@ class TextService:
         return lines[: len(names)] if lines else names
 
 
+def _downscale_for_edit(path, max_side: int, outdir):
+    """图片编辑前降采样：多图融合/超大图是网关 524 的主因。
+
+    返回可直接上传的本地文件（<= max_side，JPEG）；处理失败就返回原文件。
+    """
+    try:
+        from pathlib import Path as _P
+        from PIL import Image, ImageOps
+        src = _P(str(path))
+        if not src.is_file():
+            return src
+        with Image.open(src) as im:
+            im = ImageOps.exif_transpose(im)
+            if im.mode != "RGB":
+                im = im.convert("RGB")
+            w, h = im.size
+            if max(w, h) <= max_side:
+                return src
+            scale = max_side / float(max(w, h))
+            im = im.resize((max(1, int(w * scale)), max(1, int(h * scale))),
+                           Image.LANCZOS)
+            out = _P(outdir) / (src.stem + f"_s{max_side}.jpg")
+            im.save(out, "JPEG", quality=90)
+            return out
+    except Exception:
+        try:
+            from pathlib import Path as _P
+            return _P(str(path))
+        except Exception:
+            return path
+
+
+#: 这些错误都说明「请求太重/网关排队」——减少输入图后重试通常能成功。
+_IMG_RETRY_KEYS = (
+    "524", "520", "521", "522", "500", "502", "503", "504",
+    "timeout", "Timeout", "timed out", "Read timed out",
+    "Connection aborted", "Connection reset",
+    "未返回结果", "没有 url", "未返回图片", "图片接口",
+)
+
+
+def _is_image_retryable(message: str) -> bool:
+    msg = str(message or "")
+    return any(k in msg for k in _IMG_RETRY_KEYS)
+
+
 class ImageService:
     def __init__(self, client: ApiClient, cfg=None):
         self.client = client
@@ -217,7 +263,57 @@ class ImageService:
     _STABLE_HOSTS = ("132.226.1.44:8099", "moneyfly.club", "alicdn.com")
 
     def _img_edit(self, prompt: str, files, model: str | None = None):
-        """统一的图像编辑调用：网关 5xx 自动重试，超时/失败再降级到 turbo。"""
+        """统一的图像编辑入口：先降采样，再逐级减少输入图重试。
+
+        生产日志（2026-11）里最常见的失败是 ``HTTP 524``：6 张主图融合时单次
+        126s 被网关超时，重试一次 258s 仍失败。这里改成：
+        ① 图片先降采样（多图 ≤1280px，重试 ≤1024px）；
+        ② 多图失败后自动减到 2 张、1 张再试（1 张通常 <60s）；
+        ③ 每一步仍保留原有的网关重试/模型降级逻辑。
+        全部失败才把最后一次异常抛给上层（上层会保留原图继续保存）。
+        """
+        m = model or model_of(self.cfg, "image_edit")
+        if m in TEXT_TO_IMAGE_ONLY:
+            raise RuntimeError(
+                f"{m} 只支持文生图，不能用于图片编辑；"
+                "请在「AI 模型」里给图片编辑/提示词改图/营销图选择可编辑模型")
+        try:
+            from pathlib import Path as _P
+            paths = [_P(str(f)) for f in files if str(f)]
+        except Exception:
+            paths = []
+        if not paths:
+            # 空素材保持原有行为：交给底层调用一次（由调用方/API 报错），
+            # 不做隐藏重试，避免预算测试之外的额外计费。
+            return self._img_edit_once(prompt, [], m)
+        import tempfile as _tf
+        _tmpdir = _tf.mkdtemp()
+        ladders = ([paths[:3], paths[:2], paths[:1]] if len(paths) > 1 else [paths])
+        last = None
+        for i, batch in enumerate(ladders):
+            max_side = 1280 if i == 0 else 1024
+            ready = [_downscale_for_edit(f, max_side, _tmpdir) for f in batch]
+            try:
+                return self._img_edit_once(prompt, ready, m)
+            except Exception as e:  # noqa: BLE001
+                last = e
+                if i < len(ladders) - 1 and _is_image_retryable(str(e)):
+                    try:
+                        BUS.emit("图片重试", f"{len(batch)} 张图失败",
+                                 f"已降到 {len(ladders[i + 1])} 张重试（{str(e)[:48]}）", "WARN")
+                    except Exception:
+                        pass
+                    try:
+                        import time as _t
+                        _t.sleep(2)
+                    except Exception:
+                        pass
+                    continue
+                raise
+        raise last if last is not None else RuntimeError("图片编辑失败")
+
+    def _img_edit_once(self, prompt: str, files, model: str | None = None):
+        """单次图像编辑尝试：网关 5xx 自动重试，超时/失败再降级到 turbo。"""
         m = model or model_of(self.cfg, "image_edit")
         if m in TEXT_TO_IMAGE_ONLY:
             raise RuntimeError(

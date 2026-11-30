@@ -174,15 +174,36 @@ class RequiredAttributeTests(unittest.TestCase):
         self.assertTrue(attribute_present({"x": [{"value": False}]}, "x"))
 
     def test_build_warnings_reports_missing_required(self):
-        # 默认开启保存包级必填属性自动补齐：payload 里应已补齐，不再有「缺失」提醒
+        # 制造商联系信息是平台发布必填：即使属性为空也会自动补默认值
         payload = make_payload()
-        self.assertEqual(missing_common_attributes(payload["productAttr"]), ["manufacturer_contact_information"])
-        self.assertTrue(any("manufacturer_contact_information" in w for w in build_warnings(payload)))
-        # 关闭自动补齐时才提示缺失（cfg.amazon_autofill_attrs=False）
+        attr = parse_product_attr(payload["productAttr"])
+        self.assertEqual(attr["manufacturer_contact_information"][0]["value"], "Generic, CN")
+        self.assertEqual(missing_common_attributes(payload["productAttr"]), [])
+        # 关闭自动补齐时其余必填仍提示缺失
         no_fill_cfg = SimpleNamespace(amazon_autofill_attrs=False)
         payload2 = build_amazon_payload(make_product(), no_fill_cfg, {}, currency="CAD")
         warns = build_warnings(payload2)
         self.assertTrue(any("发布必填属性缺失" in w for w in warns), warns)
+
+    def test_manufacturer_contact_default_filled(self):
+        cfg = SimpleNamespace(amazon_manufacturer_contact="ACME")
+        payload = build_amazon_payload(make_product(), cfg, {}, currency="CAD")
+        attr = parse_product_attr(payload["productAttr"])
+        self.assertEqual(attr["manufacturer_contact_information"][0]["value"], "ACME, CN")
+        # 已有值不覆盖
+        payload2 = build_amazon_payload(
+            make_product(),
+            SimpleNamespace(amazon_manufacturer_contact="ACME"),
+            {"attributes": {"manufacturer_contact_information": "Real Brand, US"}})
+        attr2 = parse_product_attr(payload2["productAttr"])
+        self.assertEqual(attr2["manufacturer_contact_information"][0]["value"],
+                         "Real Brand, US")
+        # 配置里只写厂商名时补国家代码
+        payload3 = build_amazon_payload(
+            make_product(), SimpleNamespace(amazon_manufacturer_contact="ACME"), {},
+            currency="CAD")
+        attr3 = parse_product_attr(payload3["productAttr"])
+        self.assertEqual(attr3["manufacturer_contact_information"][0]["value"], "ACME, CN")
 
 
 class KeysAndBulletsTests(unittest.TestCase):
@@ -539,12 +560,39 @@ class WarningsTests(unittest.TestCase):
         self.assertTrue(any("站点已从" in w for w in warns))
 
     def test_empty_product_attr_warning(self):
-        # 自动补齐开启时 productAttr 会被补齐（空属性提醒消失）；关闭后保留提醒
+        # 原 productAttr 为空时：平台必填的制造商联系信息会自动写入，
+        # 不再出现「productAttr 为空」的提醒；其余必填仍会提示缺失。
         no_fill_cfg = SimpleNamespace(amazon_autofill_attrs=False)
         payload = build_amazon_payload(make_product(productAttr="{}"), no_fill_cfg, {},
                                        currency="CAD")
+        attr = parse_product_attr(payload["productAttr"])
+        self.assertEqual(attr["manufacturer_contact_information"][0]["value"], "Generic, CN")
         warns = build_warnings(payload)
-        self.assertTrue(any("productAttr" in w for w in warns), warns)
+        self.assertFalse(any("productAttr" in w and "空" in w for w in warns), warns)
+        self.assertTrue(any("发布必填属性缺失" in w for w in warns), warns)
+
+    def test_description_inline_media_auto_stripped(self):
+        product = make_product()
+        product["description"] = ('<p>Hello<img src="https://x/y.jpg"> world</p>'
+                                  '<video src="https://x/v.mp4"></video>')
+        product["productAttr"] = json.dumps({
+            "product_description": [{"value": '<p>a<img src="https://x/y.jpg"></p>',
+                                     "language_tag": "en_CA",
+                                     "marketplace_id": "A2EUQ1WTGCTBG2"}]})
+        payload = build_amazon_payload(product, None, {}, currency="CAD")
+        self.assertNotIn("<img", payload["description"])
+        self.assertNotIn("<video", payload["description"])
+        self.assertIn("Hello", payload["description"])
+        self.assertNotIn("<img", payload["productAttr"])
+        issues = validate_amazon_payload(payload, site_meta=site_meta("A2EUQ1WTGCTBG2"))
+        self.assertFalse(any("仅支持文字内容" in i for i in issues), issues)
+
+    def test_validate_strips_media_even_for_raw_payload(self):
+        payload = make_payload()
+        payload["description"] = '<p>Text</p><p><img src="https://x/y.jpg"></p>'
+        issues = validate_amazon_payload(payload, site_meta=site_meta("A2EUQ1WTGCTBG2"))
+        self.assertNotIn("<img", payload["description"])
+        self.assertFalse(any("仅支持文字内容" in i for i in issues), issues)
 
 
 
