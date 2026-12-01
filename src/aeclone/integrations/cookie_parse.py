@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import re
+from urllib.parse import quote
 
 # Set-Cookie 响应头里的属性，不是真正的 Cookie；用户粘贴响应头时忽略。
 _SET_COOKIE_ATTRS = frozenset({
@@ -30,6 +31,21 @@ _SPLIT_RE = re.compile(r"[;\n\r]+")
 
 # 店小秘登录必需的两个标识：dxm_i（用户 id）/ dxm_t（session token）。
 LOGIN_KEYS = ("dxm_i", "dxm_t")
+
+
+def _header_safe(value: str) -> str:
+    """Cookie 值必须能放进 HTTP 头（latin-1）：非 ASCII 字符做 UTF-8 百分号编码。
+
+    生产日志（2026-11-30）出现过 ``'latin-1' codec can't encode character '\u01fe'``：
+    浏览器/扩展导出或旧数据里混入了非 latin-1 字符，requests 组装 Cookie 头时直接崩。
+    这里只转义不能放进头的字符，正常 ASCII Cookie 完全不变。
+    """
+    s = str(value)
+    try:
+        s.encode("latin-1")
+        return s
+    except UnicodeEncodeError:
+        return quote(s, safe="!#$%&'()*+,-./:;<=>?@[]^_`{|}~")
 
 
 def _strip_quotes(value: str) -> str:
@@ -67,14 +83,14 @@ def _from_structured(data) -> dict[str, str]:
             if not key:
                 continue
             if isinstance(v, dict) and "value" in v:
-                out[key] = str(v.get("value", ""))
+                out[key] = _header_safe(v.get("value", ""))
             elif isinstance(v, (str, int, float, bool)):
-                out[key] = str(v)
+                out[key] = _header_safe(v)
         return out
     if isinstance(data, (list, tuple)):
         for row in data:
             if isinstance(row, dict) and row.get("name"):
-                out[str(row["name"]).strip()] = str(row.get("value", ""))
+                out[str(row["name"]).strip()] = _header_safe(row.get("value", ""))
             elif isinstance(row, str) and "=" in row:
                 out.update(_parse_pairs(row))
     return out
@@ -100,7 +116,7 @@ def _parse_pairs(text: str) -> dict[str, str]:
         value = _strip_quotes(value.strip())
         if not key or key.lower() in _SET_COOKIE_ATTRS:
             continue
-        out[key] = value
+        out[key] = _header_safe(value)
     return out
 
 
@@ -113,7 +129,8 @@ def parse_cookie_text(raw) -> dict[str, str]:
     if raw is None:
         return {}
     if isinstance(raw, dict):
-        return {str(k).strip(): str(v) for k, v in raw.items() if str(k or "").strip()}
+        return {str(k).strip(): _header_safe(v)
+                for k, v in raw.items() if str(k or "").strip()}
     if isinstance(raw, (list, tuple)):
         return _from_structured(list(raw))
     text = str(raw).strip()

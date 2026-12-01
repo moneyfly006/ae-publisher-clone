@@ -48,7 +48,7 @@ MODULES = (
     "test_ui_redesign", "test_ui_function_dedup", "test_logs_compact_layout",
     "test_ae_publish_failure_repairs",
     "test_image_edit_resilience", "test_amazon_category_recovery",
-    "test_report_config_snapshot",
+    "test_report_config_snapshot", "test_today_log_fixes",
     "test_log_and_config_cleanup",
     "test_collect_runtime", "test_collect_optimization",
     "test_platforms",

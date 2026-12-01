@@ -199,16 +199,18 @@ def upload(path: Path, base: str | None = None, timeout: int = 90,
         return (_try_cf_imgbed(send_path, host, host_key, folder, timeout, errors)
                 or _try_legacy(send_path, host, timeout, errors))
 
-    # 第一次：按配置（自定义图床/密钥）
+    # 第一次：按配置（自定义图床/密钥）；网络瞬断/服务端抖动时共重试 3 次
     url = _attempt(b, k)
     if not url:
-        # 网络瞬断/服务端抖动：同一配置再试一次
-        try:
-            import time as _t
-            _t.sleep(0.4)
-        except Exception:
-            pass
-        url = _attempt(b, k)
+        for _delay in (0.6, 2.0):
+            try:
+                import time as _t
+                _t.sleep(_delay)
+            except Exception:
+                pass
+            url = _attempt(b, k)
+            if url:
+                break
     fallback_used = False
     if not url:
         # 自定义地址或密钥失败 → 回退官方图床+官方密钥（即使 base 相同、只是 key 空/错）

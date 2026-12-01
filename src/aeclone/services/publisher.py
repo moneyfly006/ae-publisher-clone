@@ -1655,8 +1655,10 @@ class Publisher:
         if _upload_errors:
             _detail = "；".join(f"第{n}张 {e}" for n, e in _upload_errors[:3])
             if res is not None:
-                add_step(res, "图片上传", False,
-                         f"{len(_upload_errors)} 张没能上传到图床，已退回原地址：{_detail}")
+                # 图床瞬断/403 时已退回原地址，商品仍可保存：按“降级”记录，不算整单失败。
+                add_step(res, "图片上传", True,
+                         f"{len(_upload_errors)} 张没能上传到图床，已退回原地址"
+                         f"（不影响保存）：{_detail}")
 
         # ---- 尺寸校验：速卖通要求 ≥800×800，不合格的不写回去 ----
         if getattr(self.cfg, "img_min_size_enable", True) and images:
@@ -2773,38 +2775,70 @@ class Publisher:
             p["clear_video"] = True
             add_step(res, "视频", True, "已选择「不要视频」，将清空商品原有视频")
             return
+        def _video_fields(raw: dict) -> tuple[str, str]:
+            """从商品数据里取（videoUrl, cspVideoId）。兼容详情/列表的不同字段名。"""
+            raw = raw or {}
+            url = str(raw.get("videoUrl") or raw.get("video_url") or "").strip()
+            vid = str(raw.get("cspVideoId") or raw.get("cspVideoIdStr") or "").strip()
+            video = raw.get("video")
+            if isinstance(video, dict):
+                url = url or str(video.get("url") or video.get("videoUrl") or "").strip()
+                if vid in ("", "0", "None", "null"):
+                    vid = str(video.get("id") or video.get("cspVideoId") or "").strip()
+            if vid in ("0", "None", "null"):
+                vid = ""
+            return url, vid
+
         if _sv in ("collected", "auto"):
-            _vu = ""
-            try:
-                _raw = (product or {}).get("raw") or {}
-                _vu = str(_raw.get("videoUrl") or _raw.get("video_url") or "").strip()
-            except Exception:
-                _vu = ""
+            _raw = {k: v for k, v in (product or {}).items() if k != "raw"}
+            _raw.update((product or {}).get("raw") or {})
+            _vu, _vid = _video_fields(_raw)
+            # 列表接口通常不带视频字段：按 ID 补读一次详情（仅视频用，失败不影响保存）。
+            if not _vu and not _vid:
+                try:
+                    _pid = str((product or {}).get("id") or p.get("id") or "").strip()
+                    if self.dxm is not None and _pid:
+                        _detail = self.dxm._get(
+                            "product_detail", {"id": _pid}).get("data", {}).get("product", {}) or {}
+                        if isinstance(_detail, dict) and _detail:
+                            _raw = {**_raw, **_detail}
+                            _vu, _vid = _video_fields(_raw)
+                except Exception:
+                    pass
+            if _vid:
+                p["csp_video_id"] = _vid
+                add_step(res, "视频", True, f"沿用商品已有视频（cspVideoId={_vid[:24]}）")
+                return
             if _vu:
                 p["video_url"] = _vu
-                add_step(res, "视频", True, "使用采集到的产品视频（写回 videoUrl）")
+                add_step(res, "视频", True, "使用采集到的产品视频（videoUrl 写回）")
                 return
             if _sv == "collected":
-                add_step(res, "视频", True, "使用采集到的产品视频（未检测到视频 URL）")
+                add_step(res, "视频", True, "采集商品没有视频（videoUrl / cspVideoId 均为空），已跳过")
                 return
             # auto：没有采集视频 → 继续走主图轮播生成
         src_video: str = ""
         raw = product.get("raw") or {}
         # ① 模板视频：自动读取模板商品视频链接，不允许本地路径
         if _sv == "template":
-            _vu = ""
+            _vu, _vid = "", ""
             try:
                 _tpl_id = str(getattr(self.cfg, "template_product_id", "") or "").strip()
                 if self.dxm is not None and _tpl_id:
                     _tpl = _cached_template_edit(self.dxm, _tpl_id)
-                    _vu = str(_tpl.get("videoUrl") or _tpl.get("video_url") or "").strip()
+                    _vu, _vid = _video_fields(_tpl)
             except Exception:
-                _vu = ""
+                _vu, _vid = "", ""
+            if _vid:
+                p["csp_video_id"] = _vid
+                add_step(res, "视频", True, f"沿用模板商品视频（cspVideoId={_vid[:24]}）")
+                return
             if _vu:
                 p["video_url"] = _vu
                 add_step(res, "视频", True, "使用模板商品的视频（videoUrl 写回）")
                 return
-            add_step(res, "视频", False, "模板视频：模板商品没有视频链接，已跳过")
+            add_step(res, "视频", True,
+                     "模板商品没有视频（videoUrl / cspVideoId 均为空），已跳过（可选增强）")
             return
         # ② 生成轮播视频（本地 ffmpeg 合成，不调 AI）
         if not src_video and _sv in ("generated", "auto") and p.get("images"):

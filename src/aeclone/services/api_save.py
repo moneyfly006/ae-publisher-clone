@@ -628,6 +628,8 @@ def build_save_payload(product: dict, template: dict | None = None,
         except Exception:
             cfg = None
     _auto_cat = bool(getattr(cfg, "auto_detect_category", True)) if cfg is not None else True
+    # 记住商品原类目：自动识别关闭且模板不可用时用它兜底，避免无谓中止保存。
+    _orig_cat = str(p.get("categoryId") or product.get("categoryId") or "").strip()
     # 类目优先级：关键词映射 → 商品自带 → 模板兜底
     _kw_cat = ""
     _forecast_cat = ""
@@ -745,11 +747,26 @@ def build_save_payload(product: dict, template: dict | None = None,
     elif not mobile_detail_ok(p.get("mobileDetail")):
         p["mobileDetail"] = build_mobile_detail(_detail_raw)
 
-    # ★ 数据安全：类目 ID 为空时保存会把商品类目清掉（历史事故），直接拒绝
+    # ★ 数据安全：类目 ID 为空时保存会把商品类目清掉（历史事故）。
+    # 先尝试用商品原类目兜底（自动识别关闭/模板无类目时），仍为空才拒绝。
     if p.get("categoryId") in (None, "", 0, "0"):
-        raise ValueError(
-            "商品缺少类目 ID（categoryId 为空）。为避免清空类目/属性，本次保存已中止。"
-            "请先在店小秘给该商品选好类目，或在「商品设置」选一个同类目模板商品。")
+        if _orig_cat and _orig_cat not in ("0", "-1"):
+            p["categoryId"] = _orig_cat
+        else:
+            _hints: list[str] = []
+            if not _auto_cat:
+                _hints.append("「自动识别类目」已关闭")
+            try:
+                _tpl_cat = str((template or {}).get("categoryId") or "").strip()
+            except Exception:
+                _tpl_cat = ""
+            if not _tpl_cat:
+                _hints.append("所选模板商品没有可用类目（模板可能不属于当前店铺或已删除）")
+            _tip = ("；" + "；".join(_hints)) if _hints else ""
+            raise ValueError(
+                "商品缺少类目 ID（categoryId 为空）" + _tip + "。"
+                "为避免清空类目/属性，本次保存已中止。"
+                "请开启「自动识别类目」/重新选择当前店铺的同类目模板，或在店小秘给商品选好类目。")
 
     p["showQualificationModal"] = False
     p["op"] = OP_MAP.get(action, op)

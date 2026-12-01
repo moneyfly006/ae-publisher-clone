@@ -254,7 +254,30 @@ def _is_image_retryable(message: str) -> bool:
     return any(k in msg for k in _IMG_RETRY_KEYS)
 
 
+def _is_rate_limited(message: str) -> bool:
+    msg = str(message or "").lower()
+    return "429" in msg or "rate limit" in msg or "too many requests" in msg or "限流" in msg
+
+
+def _is_quota_error(message: str) -> bool:
+    msg = str(message or "").lower()
+    return any(k in msg for k in (
+        "not enough quota", "quota to pre-consume", "insufficient quota",
+        "quota exceeded", "余额不足", "额度不足", "/quota",
+    ))
+
+
+def _is_slow_error(message: str) -> bool:
+    msg = str(message or "")
+    return any(k in msg for k in (
+        "524", "520", "timed out", "Read timed out", "timeout", "Timeout", "超时",
+    ))
+
+
 class ImageService:
+    #: 配额不足后暂停图片调用 10 分钟（避免一次任务里几十次 403 刷屏/重复计费检查）
+    _quota_skip_until = 0.0
+
     def __init__(self, client: ApiClient, cfg=None):
         self.client = client
         self.cfg = cfg
@@ -277,6 +300,9 @@ class ImageService:
             raise RuntimeError(
                 f"{m} 只支持文生图，不能用于图片编辑；"
                 "请在「AI 模型」里给图片编辑/提示词改图/营销图选择可编辑模型")
+        import time as _qt
+        if _qt.time() < ImageService._quota_skip_until:
+            raise RuntimeError("余额不足，已跳过图片处理；请充值后重试")
         try:
             from pathlib import Path as _P
             paths = [_P(str(f)) for f in files if str(f)]
@@ -334,23 +360,46 @@ class ImageService:
         except Exception:
             _retries = 1
         _retries = max(0, min(2, _retries))
-        for attempt in range(_retries + 1):
+        import time as _t
+        _attempt = 0
+        _rate_tries = 0
+        while True:
+            _attempt += 1
             try:
                 return self.client.images_edit(m, prompt, files,
                                                allow_fallback=_allow_fallback)
             except Exception as e:  # noqa: BLE001
                 last = e
                 _msg = str(e)
-                _gw = any(k in _msg for k in _gw_keys)
-                if attempt < _retries and _gw:
+                # 余额不足：立即停止（10 分钟内不再尝试），避免几十张图连续 403 刷屏
+                if _is_quota_error(_msg):
+                    ImageService._quota_skip_until = _t.time() + 600
+                    raise RuntimeError(
+                        "余额不足，图片处理已停止（请充值后重试）：" + _msg[:160]) from e
+                # 429 限流：等待后同批重试（不减少输入图，避免误判成图片太大）
+                if _is_rate_limited(_msg) and _rate_tries < 2:
+                    _wait = 8 * (_rate_tries + 1)
+                    _rate_tries += 1
                     try:
-                        import time as _t
-                        _t.sleep(5 * (attempt + 1))
+                        BUS.emit("图片限流", f"{m} 限流",
+                                 f"等待 {_wait}s 后重试（{_msg[:40]}）", "WARN")
+                    except Exception:
+                        pass
+                    _t.sleep(_wait)
+                    continue
+                # 524/超时且是多图：不要原地重试 126s×N，交给外层减少输入图
+                if len(files) > 1 and _is_slow_error(_msg):
+                    self.last_attempts = _attempt
+                    raise
+                _gw = any(k in _msg for k in _gw_keys)
+                if _attempt <= _retries and _gw:
+                    try:
+                        _t.sleep(5 * _attempt)
                     except Exception:
                         pass
                     continue
                 break
-        self.last_attempts = attempt + 1
+        self.last_attempts = _attempt
         _msg = str(last or "")
         # 客户选择了模型就必须按选择运行；只有仍在使用默认模型时才允许降级，
         # 避免静默换成别的模型导致结果/费用与客户预期不一致。
