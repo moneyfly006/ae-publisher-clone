@@ -690,7 +690,8 @@ def fill_attributes(category_attrs: Sequence[CategoryAttribute],
     required_total = required_filled = 0
 
     for attr in category_attrs:
-        if not attr.visible:
+        # 必填属性即使平台标记 invisible 也必须提交，否则发布报「必填属性不能为空」
+        if not attr.visible and not attr.required:
             continue
         if attr.sku:
             # SKU 维度属性由 SKU 行承载，不写进商品级属性；这里只记录名称映射。
@@ -1408,7 +1409,7 @@ def detect_missing(product: Mapping[str, Any],
     attrs = list(category_attrs or [])
     if attrs and is_valid_id(current_category):
         for attr in attrs:
-            if attr.sku or not attr.visible:
+            if attr.sku or (not attr.visible and not attr.required):
                 continue
             matched = _match_product_attribute(attr, product_attrs)
             if matched is not None:
@@ -1588,7 +1589,7 @@ def build_missing_report(products: Sequence[Mapping[str, Any]],
         before_system = sum(1 for item in product_attrs if item.has_valid_ids)
         before_required_system = 0
         for attr in attrs:
-            if not attr.required or attr.sku or not attr.visible:
+            if not attr.required or attr.sku or (not attr.visible and not attr.required):
                 continue
             matched = _match_product_attribute(attr, product_attrs)
             if matched is not None and matched.has_valid_ids:

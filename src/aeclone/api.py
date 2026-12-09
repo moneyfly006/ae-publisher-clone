@@ -180,7 +180,7 @@ class ApiClient:
     # ---------- 文本 ----------
     # 文本请求重试：AI 网关偶发 timeout/429/5xx；默认重试 2 次（指数退避）。
     RETRIES = 2
-    RETRY_STATUS = (429, 500, 502, 503, 504)
+    RETRY_STATUS = (429, 500, 502, 503, 504, 520, 521, 522, 524)
     RETRY_EXCEPTIONS = (requests.exceptions.Timeout,
                         requests.exceptions.ConnectionError,
                         requests.exceptions.ChunkedEncodingError,

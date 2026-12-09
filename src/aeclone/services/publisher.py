@@ -2009,7 +2009,22 @@ class Publisher:
             for i, size in enumerate(((800, 1067), (800, 800))):
                 fp = d / f"mk{i}.jpg"
                 make_marketing(src, fp, size)
-                out.append(_up(fp))
+                try:
+                    out.append(_up(fp))
+                except Exception as _host_ex:  # noqa: BLE001
+                    # 自有图床故障时，退到店小秘相册上传，避免营销图整段失败。
+                    try:
+                        from ..integrations.cos_upload import upload_image as _album_up
+                        _r = _album_up(
+                            self.dxm, fp,
+                            full_cid=str(getattr(self.cfg, "upload_full_cid", "") or ""))
+                        _u = str(getattr(_r, "url", "") or "")
+                        if not _u.startswith("http"):
+                            raise RuntimeError("相册没有返回 URL")
+                        out.append(_u)
+                        add_step(res, "营销图", True, "图床不可用，已改用店小秘相册托管")
+                    except Exception:
+                        raise _host_ex
             if res is not None and out:
                 add_step(res, "营销图", True, f"{len(out)} 张已生成（本地裁切，店小秘同款，免费）")
             return out
@@ -3876,6 +3891,19 @@ class Publisher:
         # 审核中的产品禁止再次编辑（店小秘会返回 PRODUCT_IN_AUDIT_PENDING，且会白跑 AI）
         _st = str(product.get("status_type") or product.get("status") or "")
         _err = str((product.get("raw") or {}).get("errMsg") or "")
+        if not _st:
+            # 兼容直接传 list raw 产品的调用方：按 dxmState/dxmOfflineState 推导。
+            _raw_state = product.get("raw") or {}
+            _dxm = str(_raw_state.get("dxmState") or "")
+            _off = str(_raw_state.get("dxmOfflineState") or "")
+            if _dxm == "draft":
+                _st = "draft"
+            elif _dxm == "offline":
+                _st = {"publishFail": "publishFail",
+                       "waitPublish": "waitPublish",
+                       "editingRequired": "waitPublish"}.get(_off, "offline")
+            elif _dxm == "online":
+                _st = "onSelling"
         _state_known = False
         if self.dxm is not None and hasattr(self.dxm, "product_state"):
             try:

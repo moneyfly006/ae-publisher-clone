@@ -514,10 +514,20 @@ class DianxiaomiClient:
         _st = it.get("productStatusType")
         if not _st:
             _dxm = str(it.get("dxmState") or "")
+            _off = str(it.get("dxmOfflineState") or "")
             if _dxm == "draft":
                 _st = "draft"
             elif _dxm == "online":
                 _st = "editingRequired"
+            elif _dxm == "offline":
+                # 列表接口的 productStatusType 常为空；offline 商品要看 dxmOfflineState，
+                # 否则会被误判「状态未知」整批跳过（生产日志：51 个商品全部跳过）。
+                if _off == "publishFail":
+                    _st = "publishFail"
+                elif _off in ("waitPublish", "editingRequired"):
+                    _st = "waitPublish"
+                else:
+                    _st = "offline"
             else:
                 _st = ""
         return {
