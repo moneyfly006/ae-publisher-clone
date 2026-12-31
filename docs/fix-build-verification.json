@@ -23,5 +23,18 @@
     "verified_at": "2026-12-31T11:26:54.630803",
     "signature": "PASS",
     "packaged_local_check": "PASS"
+  },
+  {
+    "issue": "publishfix-1034",
+    "build": "dist/verified-publishfix-1034-20261231-115958/AuroraList.app",
+    "tests": [
+      "tests/test_ae_publish_failure_repairs.py",
+      "tests/test_sku_recovery.py",
+      "tests/test_balance_regression.py"
+    ],
+    "sha256": "5fde8228c034e53ba238cf749a65b4f58f3ffe978a35e2b459b95619edd779a3",
+    "verified_at": "2026-12-31T12:00:20.517515",
+    "signature": "PASS",
+    "packaged_local_check": "PASS"
   }
 ]
