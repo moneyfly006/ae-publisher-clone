@@ -94,23 +94,28 @@ def _replace(target, source):
     return repaired
 
 
+def _combo_key(row):
+    """规格组合身份；只看平台查重用的 ID，不带展示名/编码/价格。"""
+    props = row.get("aeopSKUProperty") or []
+    # 平台查重只看 ID 组合，不看展示名；统一发货地后名称不同但 ID
+    # 相同的 SKU 仍会被平台判重复，所以合并键不能带 propertyValueDefinitionName。
+    combo = tuple(sorted(
+        (str(p.get("skuPropertyId")), str(p.get("propertyValueId")),
+         str(p.get("parentPropertyId") or p.get("plug_parent_property_id") or ""),
+         str(p.get("parentValueId") or p.get("plug_parent_value_id") or ""))
+        for p in props if isinstance(p, dict)))
+    # 清空「发货地」后，只靠发货地区分的 SKU 会变成空属性组合；
+    # 空组合同样必须合并，否则平台仍判重复规格，整单无法发布。
+    return combo or ("__EMPTY__",)
+
+
 def _merge_duplicate_rows(rows):
     """合并属性组合完全相同的 SKU：保留第一条，库存累加；返回 (rows, 合并数)。"""
     seen = {}
     out = []
     merged = 0
     for row in rows:
-        props = row.get("aeopSKUProperty") or []
-        # 平台查重只看 ID 组合，不看展示名；统一发货地后名称不同但 ID
-        # 相同的 SKU 仍会被平台判重复，所以合并键不能带 propertyValueDefinitionName。
-        combo = tuple(sorted(
-            (str(p.get("skuPropertyId")), str(p.get("propertyValueId")),
-             str(p.get("parentPropertyId") or p.get("plug_parent_property_id") or ""),
-             str(p.get("parentValueId") or p.get("plug_parent_value_id") or ""))
-            for p in props if isinstance(p, dict)))
-        # 清空「发货地」后，只靠发货地区分的 SKU 会变成空属性组合；
-        # 空组合同样必须合并，否则平台仍判重复规格，整单无法发布。
-        key = combo or ("__EMPTY__",)
+        key = _combo_key(row)
         if key in seen:
             kept = seen[key]
             try:
@@ -230,18 +235,25 @@ def apply_sku_repair(target, product):
             try:
                 rows = sku_rows(source.get("aeopAeProductSKUs"))
                 validate_sku_combinations(rows)
-                source_codes = set(_codes(rows))
-                target_codes = set(_codes(current))
-                if not source_codes or not source_codes <= target_codes:
-                    raise ValueError("SKU 编码不一致")
+                # 采集箱缓存和平台详情可能使用不同的 SKU 编码（例如缓存里是
+                # 自动生成的 SKU-001，详情里是平台原始编码）。合并修复只依赖
+                # 规格组合身份，不能要求缓存编码出现在平台详情里。
+                source_combos = {_combo_key(row) for row in rows}
+                merged_target, _merged_n = _merge_duplicate_rows(
+                    clean_sku_rows(current))
+                target_combos = {_combo_key(row) for row in merged_target}
+                if not source_combos or source_combos != target_combos:
+                    raise ValueError("规格组合不一致")
+                validate_sku_combinations(merged_target)
             except Exception as error:
                 _drop_repair(product)
                 raise ValueError(
                     "旧规格修复结果已失效（SKU 编码与当前商品不匹配），已清除该修复结果；"
                     "请重新读取商品后再保存") from error
-            # 合并修复：修复后的行集就是最终要保存的行集（数量可能少于平台当前行）
+            # 合并修复：在最新详情上合并，保留平台最新编码、价格和库存；
+            # 缓存里的源 SKU 只用于确认规格组合集合没有变化。
             fixed = deepcopy(target)
-            fixed["aeopAeProductSKUs"] = deepcopy(rows)
+            fixed["aeopAeProductSKUs"] = merged_target
             return fixed
         try:
             return _replace(target, source)

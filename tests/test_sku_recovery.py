@@ -141,5 +141,40 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual([r["skuCode"] for r in fixed["aeopAeProductSKUs"]], ["A"])
         validate_sku_combinations(fixed["aeopAeProductSKUs"])
 
+    def test_merged_repair_ignores_code_drift_between_cache_and_detail(self):
+        """生产 2026-12-31：缓存 SKU-001 与平台详情原始编码不同，不应保存中止。"""
+        product = {
+            "id": "product",
+            "_sku_spec_repair": {
+                "before": {"id": "product", "aeopAeProductSKUs": [
+                    dict(detail(True)["aeopAeProductSKUs"][0], skuCode="SKU-001")]},
+                "source": {"id": "product", "aeopAeProductSKUs": [
+                    dict(detail(True)["aeopAeProductSKUs"][0], skuCode="SKU-001")]},
+                "merged": True,
+            },
+        }
+        fixed = apply_sku_repair(detail(True), product)
+        rows = fixed["aeopAeProductSKUs"]
+        validate_sku_combinations(rows)
+        self.assertEqual([r["skuCode"] for r in rows], ["A"])
+        self.assertEqual(rows[0]["ipmSkuStock"], "7")    # 3 + 4，合并时库存累加
+        self.assertEqual(rows[0]["skuPrice"], "10")      # 保留平台详情最新价格
+
+    def test_merged_repair_rejects_real_spec_set_change(self):
+        product = {
+            "id": "product",
+            "_sku_spec_repair": {
+                "before": {"id": "product", "aeopAeProductSKUs": detail(True)["aeopAeProductSKUs"]},
+                "source": {"id": "product", "aeopAeProductSKUs": [
+                    detail()["aeopAeProductSKUs"][0],
+                    dict(detail()["aeopAeProductSKUs"][1], aeopSKUProperty=[
+                        dict(skuPropertyId=1, propertyValueId=9)])]},
+                "merged": True,
+            },
+        }
+        with self.assertRaisesRegex(ValueError, "已清除"):
+            apply_sku_repair(detail(True), product)
+        self.assertNotIn("_sku_spec_repair", product)
+
 
 if __name__ == "__main__": unittest.main(verbosity=2)

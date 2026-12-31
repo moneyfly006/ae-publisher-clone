@@ -16,7 +16,8 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULES = (
-    "test_audit_safety", "test_sku_write_safety", "test_product_isolation",
+    "test_audit_safety", "test_sku_write_safety", "test_sku_recovery",
+    "test_product_isolation",
     "test_image_job_regression", "test_download_cache", "test_pricing_regression",
     "test_price_write_safety", "test_variants_regression", "test_workbench_safety",
     "test_content_review", "test_weight_reuse", "test_ui_state_regression",
