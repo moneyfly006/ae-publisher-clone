@@ -49,6 +49,10 @@ class ApiError(RuntimeError):
 
 
 _BALANCE_RE = __import__("re").compile(r"[¥￥]\s*([0-9]+(?:\.[0-9]+)?)\s*remaining")
+# new-api 对 unlimited_quota 的 Key 在 /v1/dashboard/billing/subscription 里
+# 固定返回这个“无限额度”占位值，不是真实余额。若直接减用量会显示成
+# 接近一亿元的假余额（生产日志 2026-12-31）。
+_UNLIMITED_BILLING_LIMIT = 100_000_000.0
 
 
 def parse_balance(ex_or_msg) -> float | None:
@@ -173,9 +177,28 @@ class ApiClient:
     def balance(self) -> dict:
         sub = self.billing_subscription()
         use = self.billing_usage()
-        limit = float(sub.get("hard_limit_usd") or 0)
-        used = float(use.get("total_usage") or 0) / 100.0
-        return {"limit": limit, "used": used, "remain": max(0.0, limit - used)}
+        for label, payload in (("额度", sub), ("用量", use)):
+            if not isinstance(payload, dict) or not payload:
+                raise ApiError(f"读取余额{label}接口失败：接口不可用或返回为空", 0, "")
+            error = payload.get("error")
+            if isinstance(error, dict) and error.get("message"):
+                raise ApiError(f"读取余额{label}接口失败：{str(error.get('message'))[:120]}",
+                               0, "")
+        try:
+            limit = float(sub["hard_limit_usd"])
+            total_usage = float(use["total_usage"])
+        except (KeyError, TypeError, ValueError) as ex:
+            raise ApiError("余额接口返回格式不支持：缺少 hard_limit_usd / total_usage",
+                           0, "") from ex
+        if limit < 0 or total_usage < 0:
+            raise ApiError("余额接口返回了负数，无法计算余额", 0, "")
+        used = total_usage / 100.0
+        if limit >= _UNLIMITED_BILLING_LIMIT - 0.01:
+            # 哨兵值只代表“该 Token 不限额度”，不能减去用量当作账户余额。
+            return {"limit": limit, "used": used, "remain": None,
+                    "unlimited": True}
+        return {"limit": limit, "used": used, "remain": max(0.0, limit - used),
+                "unlimited": False}
 
     # ---------- 文本 ----------
     # 文本请求重试：AI 网关偶发 timeout/429/5xx；默认重试 2 次（指数退避）。

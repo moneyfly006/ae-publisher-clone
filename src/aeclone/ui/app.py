@@ -2856,6 +2856,10 @@ class App:
             bal = float(getattr(self.cfg, "api_balance", -1) or -1)
         except Exception:
             return -1.0
+        # 旧版本会把服务端「无限额度」占位值显示成接近一亿元的假余额。
+        # 真实余额不可能是这个量级，宁可显示未知，等用户刷新时重新读取。
+        if bal >= 1_000_000:
+            return -1.0
         if ts <= 0 or bal < 0:
             return -1.0
         return bal
@@ -2884,7 +2888,23 @@ class App:
             cli = ApiClient(self.cfg.api_base, self.cfg.api_key, 20)
             # 只读账单接口：不调用模型、不消耗 token。
             data = cli.balance()
-            remain = float(data.get("remain") or 0)
+            remain = data.get("remain")
+            if remain is None:
+                # new-api 对无限额度 Key 返回 100000000 占位值，无法据此得知
+                # 账户钱包余额；不要把这个值缓存成余额。
+                self.cfg.set("api_balance", -1)
+                self.cfg.set("api_balance_ts", __import__("time").time())
+                save_config(self.cfg)
+                self._balance_warned = False
+                self._apply_balance_state()
+                msg = ("该 Key 被服务端标记为无限额度，账单接口不返回账户余额；"
+                       "请在 API 控制台查看账户钱包余额")
+                if silent:
+                    self._log(msg, "WARN")
+                else:
+                    self.toast(msg, False)
+                return
+            remain = float(remain)
             self.cfg.set("api_balance", remain)
             self.cfg.set("api_balance_ts", __import__("time").time())
             save_config(self.cfg)
