@@ -11,5 +11,17 @@
     "verified_at": "2026-12-31T10:25:54.225969",
     "signature": "PASS",
     "packaged_local_check": "PASS"
+  },
+  {
+    "issue": "sku-balance-1033",
+    "build": "dist/verified-sku-balance-1033-20261231-112638/AuroraList.app",
+    "tests": [
+      "tests/test_sku_recovery.py",
+      "tests/test_balance_regression.py"
+    ],
+    "sha256": "cc6e6bb203cd22f39db0e80c5af059bd9c5fcb782437e503cb58bef3599eb870",
+    "verified_at": "2026-12-31T11:26:54.630803",
+    "signature": "PASS",
+    "packaged_local_check": "PASS"
   }
 ]
