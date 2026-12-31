@@ -116,6 +116,37 @@ class SkuRepairTests(unittest.TestCase):
         self.assertEqual(len(fixed[0]["aeopSKUProperty"]), 1, fixed)
         self.assertEqual(str(fixed[0]["aeopSKUProperty"][0]["skuPropertyId"]), "14")
 
+    def test_unknown_sales_property_without_plug_parent_is_removed(self):
+        """生产 617826（类目 201927401）：销售属性 14 不在类目定义里。"""
+        attrs = [a for a in _raw_attrs() if str(a.get("arrtNameId")) != "14"]
+        skus = [{"id": "14:350686", "skuPrice": "100",
+                 "aeopSKUProperty": [
+                     {"skuPropertyId": 14, "propertyValueId": 350686}]}]
+        fixed, changes = SA.repair_sku_compatibility(
+            attrs, skus, has_plug=False)
+        self.assertEqual(fixed[0]["aeopSKUProperty"], [])
+        self.assertEqual(fixed[0]["id"], "")
+        self.assertTrue(any(c.get("action") == "drop" and
+                            "不在当前类目定义中" in str(c.get("reason")) for c in changes),
+                        changes)
+        # 类目详情读取失败（has_plug 未知）时，没有插件父级的未知销售属性也不该保留
+        fixed2, _ = SA.repair_sku_compatibility(attrs, skus, has_plug=None)
+        self.assertEqual(fixed2[0]["aeopSKUProperty"], [])
+
+    def test_category_attribute_not_supported_as_sku_is_removed(self):
+        attrs = _raw_attrs() + [{
+            "arrtNameId": "300000001", "nameEn": "Only Product Attribute",
+            "required": False, "sku": False,
+            "values": json.dumps([{"id": "1", "names": {"en": "Yes"}}])}]
+        skus = [{"aeopSKUProperty": [
+            {"skuPropertyId": 300000001, "propertyValueId": 999}]}]
+        fixed, changes = SA.repair_sku_compatibility(attrs, skus, has_plug=False)
+        kept_ids = {str(p.get("skuPropertyId")) for p in fixed[0]["aeopSKUProperty"]}
+        self.assertNotIn("300000001", kept_ids, fixed)
+        self.assertIn("14", kept_ids, "必填 Color 仍应自动补齐")
+        self.assertTrue(any("不支持作为销售规格" in str(c.get("reason")) for c in changes),
+                        changes)
+
 
 class RequiredAttributeTests(unittest.TestCase):
     def _attrs(self):
@@ -194,6 +225,26 @@ class PublisherRepairTests(unittest.TestCase):
         fixed = json.loads(out["aeopAeProductSKUs"])
         self.assertEqual(str(fixed[0]["aeopSKUProperty"][0]["propertyValueId"]), "100018786")
         self.assertTrue(any(getattr(s, "name", "") == "规格修复" for s in res.steps), res.steps)
+
+    def test_existing_detail_images_are_size_checked_without_override(self):
+        p = object.__new__(Publisher)
+        p.cfg = SimpleNamespace(editor_main_images_max=6)
+        calls = []
+        p._ensure_min_image_size = lambda images, res=None: (
+            calls.append(list(images)) or [
+                "https://cdn.example/fixed.jpg" if "tiny" in u else u for u in images
+            ])
+        target = {"id": "x", "imageURLs":
+                  "https://cdn.example/a.jpg;https://cdn.example/tiny.jpg"}
+        out = p._ensure_existing_main_images(target, None)
+        self.assertEqual(calls, [["https://cdn.example/a.jpg", "https://cdn.example/tiny.jpg"]])
+        self.assertEqual(out["imageURLs"],
+                         "https://cdn.example/a.jpg;https://cdn.example/fixed.jpg")
+        self.assertEqual(target["imageURLs"],
+                         "https://cdn.example/a.jpg;https://cdn.example/tiny.jpg",
+                         "不原地修改详情数据")
+        clean = {"imageURLs": "https://cdn.example/a.jpg"}
+        self.assertIs(p._ensure_existing_main_images(clean, None), clean)
 
 
 if __name__ == "__main__":

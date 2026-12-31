@@ -2076,6 +2076,27 @@ class Publisher:
                 out.append(s)
         return out
 
+    def _ensure_existing_main_images(self, target: dict, res=None) -> dict:
+        """校验平台详情里「本来就在、不会被本次主图覆盖」的主图尺寸。
+
+        生产（2026-12-31）商品 220114600917617760 的采集图只有 4 张，但平台
+        详情已有 6 张，第 6 张只有 750×42。因为 p.images 与采集数据相同，保存时
+        没有主图覆盖，原来的 _ensure_min_image_size 不会执行，发布仍报图片过小。
+        这里直接检查最终会提交的详情主图，只替换过小的条目，保留其它图片。
+        """
+        if not isinstance(target, dict):
+            return target
+        _existing = [x.strip() for x in str(target.get("imageURLs") or "").split(";")
+                     if x.strip()]
+        if not _existing:
+            return target
+        _checked = self._ensure_min_image_size(list(_existing), res)
+        if _checked and _checked != _existing:
+            out = dict(target)
+            out["imageURLs"] = ";".join(_checked)
+            return out
+        return target
+
     def _shrink_detail_images(self, html: str, res, max_mb: float = 4.5) -> str:
         """描述图 > 5MB 会被站点拒绝，这里统一检测并压缩重传。
 
@@ -2463,6 +2484,10 @@ class Publisher:
                 [x for x in str(target.get("imageURLs") or "").split(";") if x], res)
             if _img_err:
                 return SaveResult(ok=False, message=_img_err)
+
+        # 重试发布同样要修平台详情里已有的过小主图，否则会反复报
+        # isv.74000000002（image width and length cannot be less than 100X100）。
+        target = self._ensure_existing_main_images(target, res)
 
         # User-triggered publication retries share the same free data repair checks.
         # Do not rerun AI or submit stale/ambiguous variant data unchanged.
@@ -3526,6 +3551,10 @@ class Publisher:
             # 平台硬性要求：主图宽高 ≥100，太小会报 isv.134000000002
             if _imgs:
                 _imgs = self._ensure_min_image_size(list(_imgs), res)
+            else:
+                # 没有主图覆盖时，平台详情里已有的主图就是最终提交内容；
+                # 若不检查，已有小图会一直导致发布失败（见 617760）。
+                target = self._ensure_existing_main_images(target, res)
             _pr = p.get("price_result")
             try:
                 _pf = float(getattr(_pr, "final", 0) or 0)

@@ -1065,8 +1065,11 @@ def repair_sku_compatibility(category_attrs: Any, skus: Any, *,
     修复策略（只做保守变换）：
     - 类目属性定义里存在的 SKU 属性：值 id 不在候选 → 先按标题/商品属性值匹配候选；
       匹配不到且非必填 → 删掉该规格；必填 → 用候选列表第一个值兜底（保证 id 合法）；
-    - 类目属性定义里不存在的 SKU 属性：类目 ``hasPlugAttribute`` 为 False 且该属性
-      带插件父级（Voltage/Plug）→ 删除；其它情况保留（可能是模板插件库属性）。
+    - 类目属性定义里不存在、且没有插件父级的销售属性（如旧类目的 Color=14）→ 删除，
+      否则发布报 ``CHK_SALE_PROP_INVALID``；
+    - 类目属性定义里不存在、带插件父级（Voltage/Plug）的：类目
+      ``hasPlugAttribute`` 为 False 时删除，支持插件库时保留；
+    - 类目里存在但不支持作为销售规格（``sku=False``）的属性 → 删除。
     返回 ``(新的 skus, changes)``；``changes`` 供界面记录「规格修复」步骤。
     """
     defs: dict[str, CategoryAttribute] = {}
@@ -1110,7 +1113,20 @@ def repair_sku_compatibility(category_attrs: Any, skus: Any, *,
                                     "reason": "类目未开通插件库规格（Voltage/Plug），已移除"})
                     changed = True
                     continue
-                new_props.append(prop)
+                if parent:
+                    new_props.append(prop)
+                    continue
+                # 平台实测（2026-12-31）：skuPropertyId=14 不在当前类目定义里、
+                # 也不带插件父级，发布报 CHK_SALE_PROP_INVALID。
+                changes.append({"action": "drop", "skuPropertyId": pid,
+                                "reason": "销售属性不在当前类目定义中，已移除"})
+                changed = True
+                continue
+            if not attr.sku:
+                changes.append({"action": "drop", "skuPropertyId": pid,
+                                "attr": attr.display_name,
+                                "reason": "类目属性不支持作为销售规格，已移除"})
+                changed = True
                 continue
             valid_ids = {str(v.id) for v in attr.values if str(v.id or "").strip()}
             if not valid_ids or vid in valid_ids:
