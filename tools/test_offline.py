@@ -53,7 +53,7 @@ MODULES = (
     "test_collect_runtime", "test_collect_optimization",
     "test_platforms",
     "test_model_selection", "test_image_result_payload",
-    "test_macos_app",
+    "test_macos_app", "test_frozen_localcheck",
 )
 
 

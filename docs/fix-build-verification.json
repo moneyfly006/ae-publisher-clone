@@ -1,0 +1,15 @@
+[
+  {
+    "issue": "localcheck-fix",
+    "build": "dist/verified-localcheck-fix-20261231-102536/AuroraList.app",
+    "tests": [
+      "tests/test_frozen_localcheck.py",
+      "tests/test_license_server.py",
+      "tests/test_week_log_fixes.py"
+    ],
+    "sha256": "2ba0e11f542d713df070f85e5819dc6d54f637fe7161a6d033604c5b1c5425e1",
+    "verified_at": "2026-12-31T10:25:54.225969",
+    "signature": "PASS",
+    "packaged_local_check": "PASS"
+  }
+]

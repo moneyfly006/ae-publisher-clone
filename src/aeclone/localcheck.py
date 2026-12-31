@@ -66,7 +66,9 @@ def run() -> int:
             if len(collected) != 1 or collected[0]["idStr"] != "10000000000000001":
                 raise AssertionError("Collection scope or ID mismatch")
             pages = get_platform(platform).pages
-            if any(p.label == "采集箱商品" for p in pages):
+            # 「采集箱商品」仍是商品准备分组里的正常选品页；已退役的是自动处理
+            # 流程里旧的采集箱列表入口。只禁止该旧入口，不能误伤正常导航。
+            if any(p.label == "采集箱商品" and p.group == "自动处理" for p in pages):
                 raise AssertionError("Retired list page is still in navigation")
             if RUN_PAGE[platform] not in {p.index for p in pages} or not SECTIONS[platform]:
                 raise AssertionError("Missing automatic workflow route")
